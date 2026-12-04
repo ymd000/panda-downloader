@@ -1,0 +1,17 @@
+[project]
+name = "panda-downloader"
+version = "0.1.0"
+description = "CLI tool to download PANDA (prostate-cancer-grade-assessment) competition data from Kaggle"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "requests>=2.32",
+    "tqdm>=4.67",
+]
+
+[project.scripts]
+panda-dl = "panda_downloader:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

@@ -1,0 +1,19 @@
+# Ignore all
+/*
+
+### Force-include these files (exceptions to "ignore all") ###
+
+!panda_downloader/
+!panda_downloader/**
+!scripts/
+!scripts/**
+!.gitignore
+!.python-version
+!README.md
+!pyproject.toml
+!uv.lock
+
+# Ignore __pycache__
+__pycache__/
+*.pyc
+*.pyo
