@@ -2,6 +2,7 @@ import argparse
 import csv
 import json
 import sys
+import time
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
@@ -92,6 +93,11 @@ def _download_raw(
             if resp.status_code == 403:
                 print(f"Error: Access denied. Accept the competition rules at:\n  {COMPETITION_PAGE}", file=sys.stderr)
                 sys.exit(1)
+            if resp.status_code == 429:
+                wait = min(30 * attempt, 120)
+                tqdm.write(f"  429 rate limited, waiting {wait}s...", file=sys.stderr)
+                time.sleep(wait)
+                continue
             if resp.status_code == 416:
                 actual_remote = _remote_size(resp, offset)
                 if actual_remote == offset:
