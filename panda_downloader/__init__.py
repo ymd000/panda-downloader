@@ -95,15 +95,14 @@ def _download_raw(
                 print(f"Error: Access denied. Accept the competition rules at:\n  {COMPETITION_PAGE}", file=sys.stderr)
                 sys.exit(1)
             if resp.status_code == 429:
-                retry_after = int(resp.headers.get("Retry-After", 0))
-                if retry_after > 300:
-                    from datetime import datetime, timedelta
-                    resume_at = datetime.now() + timedelta(seconds=retry_after)
-                    print(f"\nError: Kaggle daily download quota exceeded.", file=sys.stderr)
-                    print(f"  Retry-After: {retry_after}s — resume after {resume_at.strftime('%Y-%m-%d %H:%M')}", file=sys.stderr)
-                    sys.exit(1)
-                tqdm.write(f"  429 rate limited, waiting {retry_after or 60}s...", file=sys.stderr)
-                time.sleep(retry_after or 60)
+                from datetime import datetime, timedelta
+                retry_after = int(resp.headers.get("Retry-After", 60))
+                resume_at = datetime.now() + timedelta(seconds=retry_after)
+                tqdm.write(
+                    f"\n  429: quota exceeded. Sleeping {retry_after}s until {resume_at.strftime('%Y-%m-%d %H:%M:%S')} ...",
+                    file=sys.stderr,
+                )
+                time.sleep(retry_after)
                 attempt -= 1  # 429 はリトライ回数に数えない
                 continue
             if resp.status_code == 416:
