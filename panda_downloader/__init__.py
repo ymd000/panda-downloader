@@ -3,8 +3,10 @@ import csv
 import json
 import sys
 import time
+import threading
 import zipfile
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,9 +28,111 @@ from rich.progress import (
 
 console = Console()
 
+# ダウンロードスレッドから HTTP サーバーへ共有する進捗状態
+_state: dict = {}
+_state_lock = threading.Lock()
+
+_HTML = """\
+<!doctype html><html><head><meta charset="utf-8">
+<title>panda-downloader</title>
+<style>
+  body { font-family: monospace; background: #111; color: #eee; padding: 2em; }
+  h1 { color: #7cf; }
+  .bar-wrap { background: #333; border-radius: 4px; height: 18px; margin: 4px 0 12px; }
+  .bar { background: #4c8; height: 18px; border-radius: 4px; transition: width 0.5s; }
+  .info { color: #aaa; font-size: 0.9em; }
+  .file { color: #fc8; }
+  .done { color: #4c8; }
+  .wait { color: #fa4; }
+</style></head><body>
+<h1>panda-downloader</h1>
+<div id="root">Loading...</div>
+<script>
+function fmt(b) {
+  if (b == null) return '?';
+  if (b < 1e3) return b + ' B';
+  if (b < 1e6) return (b/1e3).toFixed(1) + ' KB';
+  if (b < 1e9) return (b/1e6).toFixed(1) + ' MB';
+  return (b/1e9).toFixed(2) + ' GB';
+}
+function pct(a, b) { return b ? Math.min(100, (a/b*100)).toFixed(1) : 0; }
+async function refresh() {
+  try {
+    const r = await fetch('/state.json');
+    const s = await r.json();
+    let html = '';
+    for (const [name, t] of Object.entries(s.tasks || {})) {
+      const p = pct(t.completed, t.total);
+      const cls = t.completed >= t.total && t.total > 0 ? 'done' : 'info';
+      html += `<h3>${name}</h3>`;
+      html += `<div class="bar-wrap"><div class="bar" style="width:${p}%"></div></div>`;
+      html += `<div class="${cls}">${t.completed_fmt} / ${t.total_fmt}  (${p}%)</div>`;
+    }
+    if (s.current_file) html += `<p class="file">▶ ${s.current_file}</p>`;
+    if (s.sleeping_until) html += `<p class="wait">⏳ quota reset at ${s.sleeping_until}</p>`;
+    if (s.done) html += `<p class="done">✓ Done</p>`;
+    document.getElementById('root').innerHTML = html || 'Starting...';
+  } catch(e) { document.getElementById('root').innerHTML = 'Connecting...'; }
+}
+refresh();
+setInterval(refresh, 1000);
+</script></body></html>
+"""
+
+
+def _update_state(**kwargs: object) -> None:
+    with _state_lock:
+        _state.update(kwargs)
+
+
+def _update_task(name: str, completed: int, total: int | None) -> None:
+    with _state_lock:
+        tasks = _state.setdefault("tasks", {})
+        tasks[name] = {
+            "completed": completed,
+            "total": total or 0,
+            "completed_fmt": _fmt_bytes(completed),
+            "total_fmt": _fmt_bytes(total or 0),
+        }
+
+
+def _fmt_bytes(b: int) -> str:
+    if b < 1e3: return f"{b} B"
+    if b < 1e6: return f"{b/1e3:.1f} KB"
+    if b < 1e9: return f"{b/1e6:.1f} MB"
+    return f"{b/1e9:.2f} GB"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == "/state.json":
+            with _state_lock:
+                body = json.dumps(_state).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            body = _HTML.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+    def log_message(self, *_) -> None:
+        pass  # アクセスログを抑制
+
+
+def _start_server(port: int) -> None:
+    server = ThreadingHTTPServer(("", port), _Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    console.print(f"[dim]Progress dashboard: http://localhost:{port}[/dim]")
+    console.print(f"[dim]  SSH port forward: ssh -L {port}:localhost:{port} <host>[/dim]")
+
 
 class _BearerAuth(requests.auth.AuthBase):
-    """リダイレクト後も Bearer token を再付与する。"""
     def __init__(self, token: str) -> None:
         self.token = token
 
@@ -44,8 +148,8 @@ KAGGLE_JSON = Path.home() / ".kaggle" / "kaggle.json"
 COMPETITION_PAGE = f"https://www.kaggle.com/competitions/{COMPETITION}/rules"
 
 MAX_RETRIES = 5
-REQUEST_DELAY = 0.5  # seconds between file requests
-TIMEOUT = (30, 120)  # (connect, read) seconds
+REQUEST_DELAY = 0.5
+TIMEOUT = (30, 120)
 
 CSV_FILES = ["sample_submission.csv", "test.csv", "train.csv"]
 
@@ -54,8 +158,7 @@ def build_session() -> requests.Session:
     session = requests.Session()
     session.headers["User-Agent"] = "python-kaggle/1.6.17"
     if ACCESS_TOKEN.exists():
-        token = ACCESS_TOKEN.read_text().strip()
-        session.auth = _BearerAuth(token)
+        session.auth = _BearerAuth(ACCESS_TOKEN.read_text().strip())
         return session
     if KAGGLE_JSON.exists():
         creds = json.loads(KAGGLE_JSON.read_text())
@@ -64,7 +167,6 @@ def build_session() -> requests.Session:
     console.print("[red]Error:[/red] credentials not found.")
     console.print(f"  Option 1: echo <token> > {ACCESS_TOKEN} && chmod 600 {ACCESS_TOKEN}")
     console.print(f"  Option 2: place kaggle.json at {KAGGLE_JSON}")
-    console.print("  Get your token: https://www.kaggle.com/settings → API")
     sys.exit(1)
 
 
@@ -97,7 +199,6 @@ def _download_raw(
 
     for attempt in range(1, MAX_RETRIES + 1):
         offset = dest.stat().st_size if dest.exists() else 0
-
         url = f"{API_BASE}/competitions/data/download/{COMPETITION}/{quote(remote_path, safe='')}"
         headers: dict[str, str] = {}
         if offset:
@@ -106,16 +207,19 @@ def _download_raw(
         try:
             resp = session.get(url, headers=headers, stream=True, timeout=TIMEOUT)
             if resp.status_code == 403:
-                console.print(f"\n[red]Error:[/red] Access denied. Accept the rules at:\n  {COMPETITION_PAGE}")
+                console.print(f"\n[red]Error:[/red] Access denied.\n  {COMPETITION_PAGE}")
                 sys.exit(1)
             if resp.status_code == 429:
                 retry_after = int(resp.headers.get("Retry-After", 60))
                 resume_at = datetime.now() + timedelta(seconds=retry_after)
+                resume_str = resume_at.strftime("%Y-%m-%d %H:%M:%S")
                 console.print(
                     f"\n[yellow]429 quota exceeded.[/yellow] Sleeping {retry_after}s"
-                    f" until [cyan]{resume_at.strftime('%Y-%m-%d %H:%M:%S')}[/cyan] ..."
+                    f" until [cyan]{resume_str}[/cyan] ..."
                 )
+                _update_state(sleeping_until=resume_str)
                 time.sleep(retry_after)
+                _update_state(sleeping_until=None)
                 attempt -= 1
                 continue
             if resp.status_code == 416:
@@ -131,10 +235,12 @@ def _download_raw(
                 offset = 0
 
             progress.update(file_task, completed=offset, total=actual_remote)
+            _update_task(dest.name, offset, actual_remote)
             with open(dest, "ab" if offset else "wb") as f:
                 for chunk in resp.iter_content(chunk_size=65536):
                     f.write(chunk)
                     progress.update(file_task, advance=len(chunk))
+                    _update_task(dest.name, (dest.stat().st_size), actual_remote)
 
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
             last_error = str(e)
@@ -143,7 +249,7 @@ def _download_raw(
 
         size = dest.stat().st_size
         if actual_remote is None:
-            console.print(f"  [yellow]WARNING:[/yellow] remote size unknown ({dest.name}, {size} B)")
+            console.print(f"  [yellow]WARNING:[/yellow] remote size unknown ({dest.name})")
             return
         if size == actual_remote:
             return
@@ -206,6 +312,7 @@ def _download_tiff(
         return
     zip_dest = dest.with_suffix(".tiff.zip")
     progress.update(file_task, description=dest.name, completed=0, total=None)
+    _update_state(current_file=dest.name)
     _download_raw(session, remote_path, zip_dest, progress, file_task)
     _extract_zip(zip_dest, dest)
     progress.advance(overall_task)
@@ -234,6 +341,7 @@ def _download_folder(
     with _make_progress() as progress:
         overall = progress.add_task(f"[green]{folder}", total=len(ids))
         file_task = progress.add_task("", total=None)
+        _update_task(folder, len(ids) - len(pending), len(ids))
 
         for image_id in ids:
             dest = target_dir / f"{image_id}{suffix}"
@@ -242,14 +350,10 @@ def _download_folder(
                 continue
             time.sleep(REQUEST_DELAY)
             try:
-                _download_tiff(
-                    session,
-                    remote_tmpl.format(image_id=image_id),
-                    dest,
-                    progress,
-                    overall,
-                    file_task,
-                )
+                _download_tiff(session, remote_tmpl.format(image_id=image_id),
+                               dest, progress, overall, file_task)
+                ov = progress.tasks[overall]
+                _update_task(folder, int(ov.completed), ov.total)
             except Exception as e:
                 console.print(f"  [red]FAILED:[/red] {dest.name} ({e})")
                 failed.append(image_id)
@@ -267,6 +371,8 @@ def main() -> None:
     parser.add_argument("--images", action="store_true", help="Download train_images/")
     parser.add_argument("--masks", action="store_true", help="Download train_label_masks/")
     parser.add_argument("--csvs", action="store_true", help="Download CSV files")
+    parser.add_argument("--port", type=int, default=None, metavar="PORT",
+                        help="Enable browser progress dashboard on this port (e.g. 8765)")
     args = parser.parse_args()
 
     any_specified = args.images or args.masks or args.csvs
@@ -277,6 +383,9 @@ def main() -> None:
     output: Path = args.output
     if not output.is_dir():
         output.mkdir(parents=True, exist_ok=True)
+
+    if args.port:
+        _start_server(args.port)
 
     session = build_session()
     failed: list[str] = []
@@ -310,6 +419,8 @@ def main() -> None:
         f = _download_folder(session, output, train_csv, "train_label_masks", "_mask.tiff",
                              "train_label_masks/{image_id}_mask.tiff")
         failed.extend(f)
+
+    _update_state(done=True, current_file=None)
 
     if failed:
         console.print(f"\n[red]Failed:[/red] {', '.join(failed)}")
