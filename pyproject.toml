@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "requests>=2.32",
-    "tqdm>=4.67",
+    "rich>=13",
 ]
 
 [project.scripts]
