@@ -29,6 +29,7 @@ KAGGLE_JSON = Path.home() / ".kaggle" / "kaggle.json"
 COMPETITION_PAGE = f"https://www.kaggle.com/competitions/{COMPETITION}/rules"
 
 MAX_RETRIES = 5
+REQUEST_DELAY = 0.5  # seconds between file requests
 TIMEOUT = (30, 120)  # (connect, read) seconds
 
 CSV_FILES = ["sample_submission.csv", "test.csv", "train.csv"]
@@ -192,6 +193,9 @@ def download_images(session: requests.Session, output: Path, train_csv: Path) ->
     failed: list[str] = []
     for idx, image_id in enumerate(ids, 1):
         dest = target_dir / f"{image_id}.tiff"
+        if dest.exists():
+            continue
+        time.sleep(REQUEST_DELAY)
         try:
             _download_tiff(session, f"train_images/{image_id}.tiff", dest, f"[{idx}/{len(ids)}] {image_id}.tiff")
         except Exception as e:
@@ -213,6 +217,9 @@ def download_masks(session: requests.Session, output: Path, train_csv: Path) -> 
     failed: list[str] = []
     for idx, image_id in enumerate(ids, 1):
         dest = target_dir / f"{image_id}_mask.tiff"
+        if dest.exists():
+            continue
+        time.sleep(REQUEST_DELAY)
         try:
             _download_tiff(session, f"train_label_masks/{image_id}_mask.tiff", dest, f"[{idx}/{len(ids)}] {image_id}_mask.tiff")
         except Exception as e:
