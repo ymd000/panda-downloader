@@ -223,11 +223,17 @@ def _download_raw(
                 attempt -= 1
                 continue
             if resp.status_code == 416:
-                actual_remote = _remote_size(resp, offset)
-                if actual_remote == offset:
+                content_range = resp.headers.get("Content-Range", "")
+                total_str = content_range.rsplit("/", 1)[-1]
+                if total_str.isdigit() and int(total_str) == offset:
                     progress.update(file_task, completed=offset, total=offset)
                     return
-                raise DownloadError(f"local ({offset} B) doesn't match remote ({actual_remote} B)")
+                console.print(
+                    f"  [yellow]416:[/yellow] local ({offset} B) unsatisfiable,"
+                    f" discarding and restarting {dest.name}"
+                )
+                dest.unlink()
+                continue
             resp.raise_for_status()
 
             actual_remote = _remote_size(resp, offset)
