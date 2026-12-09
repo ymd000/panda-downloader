@@ -305,6 +305,24 @@ def _extract_zip(zip_path: Path, dest: Path) -> None:
     zip_path.unlink()
 
 
+# Kaggle はファイルによって zip でラップせず生 TIFF を返すことがある。
+# magic bytes で判定して分岐する。
+_ZIP_MAGIC = b"PK\x03\x04"
+_TIFF_MAGICS = (b"II", b"MM")
+
+
+def _finalize_tiff(tmp: Path, dest: Path) -> None:
+    with open(tmp, "rb") as f:
+        magic = f.read(4)
+    if magic.startswith(_ZIP_MAGIC):
+        _extract_zip(tmp, dest)
+        return
+    if magic[:2] in _TIFF_MAGICS:
+        tmp.rename(dest)
+        return
+    raise DownloadError(f"unknown file type (magic={magic.hex()})")
+
+
 def _download_tiff(
     session: requests.Session,
     remote_path: str,
@@ -316,11 +334,11 @@ def _download_tiff(
     if dest.exists():
         progress.advance(overall_task)
         return
-    zip_dest = dest.with_suffix(".tiff.zip")
+    tmp = dest.with_suffix(".tiff.zip")
     progress.update(file_task, description=dest.name, completed=0, total=None)
     _update_state(current_file=dest.name)
-    _download_raw(session, remote_path, zip_dest, progress, file_task)
-    _extract_zip(zip_dest, dest)
+    _download_raw(session, remote_path, tmp, progress, file_task)
+    _finalize_tiff(tmp, dest)
     progress.advance(overall_task)
 
 
