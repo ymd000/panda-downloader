@@ -5,8 +5,10 @@ description = "CLI tool to download PANDA (prostate-cancer-grade-assessment) com
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "kaggle>=2.2.5",
     "requests>=2.32",
     "rich>=13",
+    "six>=1.17.0",
 ]
 
 [project.scripts]
